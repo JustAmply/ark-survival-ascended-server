@@ -64,7 +64,7 @@ The first start downloads the game. Press Ctrl+C to leave the logs and use
 | Change the daily 04:00 restart (Europe/Berlin) | [Restart schedule and player warnings](SETUP.md#restarts-and-shutdown) |
 | Back up your world | [Backup and recovery](docs/backups.md) |
 
-[Server administration](SETUP.md) | [Troubleshooting](FAQ.md) | [Development](docs/development.md)
+[Server administration](SETUP.md) | [Troubleshooting](FAQ.md) | [Development checks](.github/workflows/test-and-build.yml)
 
 ## Support and credits
 

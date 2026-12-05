@@ -225,7 +225,7 @@ your host. FEX runs without privileged mode or a `/dev/fuse` mount.
 
 Two translated runs under 120 seconds switch retries to `safe`. An early exit
 on `safe` stops the supervisor. Preparation errors do not trigger this switch.
-[ARM64 troubleshooting](FAQ.md#arm64-translation-fails) | [Translation design](docs/adr/0002-isolated-arm64-translation.md)
+[ARM64 troubleshooting](FAQ.md#arm64-translation-fails)
 
 ## Resource tuning and debug mode
 
