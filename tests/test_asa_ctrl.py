@@ -92,6 +92,12 @@ def test_cli_mods_string(tmp_path, monkeypatch, capsys):
     db.enable_mod(222)
     db.disable_mod(111)
 
+    def reject_network(*args, **kwargs):
+        pytest.fail("mods-string attempted to use the network")
+
+    monkeypatch.setattr(socket, "getaddrinfo", reject_network)
+    monkeypatch.setattr(socket, "socket", reject_network)
+
     cli_main(['mods-string'])
 
     # The runtime consumes stdout as one raw token, without a newline.
@@ -191,6 +197,8 @@ def test_exit_codes():
     assert ExitCodes.RCON_CONNECTION_FAILED == 6
     assert ExitCodes.RCON_PACKET_ERROR == 7
     assert ExitCodes.RCON_TIMEOUT == 8
+    assert ExitCodes.CONFIGURATION_ERROR == 9
+    assert ExitCodes.SERVER_NOT_READY == 10
 
 
 def test_logging_config_env_and_explicit(monkeypatch):
@@ -209,6 +217,19 @@ def test_logging_config_env_and_explicit(monkeypatch):
         for handler in root_logger.handlers:
             handler.close()
         root_logger.setLevel(previous_level)
+
+
+def test_logging_setup_keeps_existing_handlers(monkeypatch):
+    root_logger = logging.getLogger()
+    handler = logging.NullHandler()
+    monkeypatch.setattr(root_logger, "handlers", [handler])
+    monkeypatch.setattr(root_logger, "level", logging.WARNING)
+
+    configure_logging("DEBUG")
+    configure_logging("ERROR")
+
+    assert root_logger.handlers == [handler]
+    assert root_logger.level == logging.WARNING
 
 
 def test_cli_helpers_exit_with_error(capsys):

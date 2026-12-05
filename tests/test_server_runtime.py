@@ -399,7 +399,7 @@ def test_configure_runtime_logging_invalid_level_warns(monkeypatch, caplog):
 
 def test_drop_privileges_reports_exec_errors(monkeypatch, tmp_path):
     monkeypatch.setattr(runtime_permissions.os, "geteuid", lambda: 0, raising=False)
-    monkeypatch.delenv(runtime_permissions.PRIVS_DROPPED_ENV, raising=False)
+    monkeypatch.setenv(runtime_permissions.PRIVS_DROPPED_ENV, "")
     monkeypatch.setattr(runtime_permissions, "STEAM_HOME_DIR", str(tmp_path / "steam"))
     monkeypatch.setattr(runtime_permissions, "STEAMCMD_DIR", str(tmp_path / "steamcmd"))
     monkeypatch.setattr(runtime_permissions, "SERVER_FILES_DIR", str(tmp_path / "server"))
@@ -414,6 +414,49 @@ def test_drop_privileges_reports_exec_errors(monkeypatch, tmp_path):
 
     with pytest.raises(RuntimeError, match="Failed to drop privileges"):
         runtime_permissions.ensure_permissions_and_drop_privileges(logging.getLogger("test"))
+
+
+def test_root_startup_sets_volume_ownership_before_reexec(monkeypatch, tmp_path):
+    monkeypatch.setattr(runtime_permissions.os, "geteuid", lambda: 0, raising=False)
+    monkeypatch.setenv(runtime_permissions.PRIVS_DROPPED_ENV, "")
+    events = []
+    volumes = []
+    for name in ("STEAM_HOME_DIR", "STEAMCMD_DIR", "SERVER_FILES_DIR", "CLUSTER_DIR"):
+        path = tmp_path / name
+        volumes.append(path)
+        monkeypatch.setattr(runtime_permissions, name, str(path))
+
+    monkeypatch.setattr(runtime_supervisor, "configure_timezone", lambda logger: events.append("timezone"))
+    monkeypatch.setattr(runtime_supervisor, "ensure_machine_id", lambda logger: events.append("machine-id"))
+    monkeypatch.setattr(runtime_supervisor, "maybe_debug_hold", lambda enabled, logger: events.append("debug"))
+    monkeypatch.setattr(runtime_supervisor, "ensure_steamcmd", lambda logger: pytest.fail("SteamCMD started as root"))
+    monkeypatch.setattr(runtime_permissions.shutil, "which", lambda program: program)
+
+    def chown(path, user, group, **kwargs):
+        assert path.exists()
+        assert (user, group) == (25000, 25000)
+        events.append(path)
+
+    def reexec(program, argv):
+        assert program == "runuser"
+        assert argv[:4] == ["runuser", "-u", "gameserver", "--"]
+        assert argv[-2:] == ["-m", "server_runtime"]
+        assert os.environ[runtime_permissions.PRIVS_DROPPED_ENV] == "1"
+        events.append("reexec")
+        raise SystemExit(0)
+
+    monkeypatch.setattr(runtime_permissions.shutil, "chown", chown)
+    monkeypatch.setattr(runtime_permissions.os, "execvp", reexec)
+
+    with pytest.raises(SystemExit) as exc:
+        runtime_supervisor.main()
+
+    assert exc.value.code == 0
+    assert events[:3] == ["timezone", "machine-id", "debug"]
+    assert events[-1] == "reexec"
+    owned_before_reexec = set(events[3:-1])
+    for volume in volumes:
+        assert {volume, volume / ".permissions_set"} <= owned_before_reexec
 
 
 def test_shutdown_sequence_skips_delay_when_saveworld_fails(monkeypatch):

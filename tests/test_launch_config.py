@@ -78,6 +78,7 @@ def test_tokenize_keeps_quoted_spans_together():
         "Ragnarok_WP?listen?Port=7778 -mods=1,2,3 -nosteam",
         "-nosteam",
         'Map?listen -ClusterDirOverride="/a b/c"',
+        'Map?Opaque=before?NewSwitch?Opaque=after -Unknown="a b" -OtherSwitch',
     ],
 )
 def test_render_round_trips_existing_launch_lines(line):
