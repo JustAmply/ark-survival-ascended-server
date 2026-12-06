@@ -63,10 +63,13 @@ def test_failed_atomic_replace_preserves_database(tmp_path, monkeypatch):
     assert [mod.mod_id for mod in database.get_all_mods()] == [1]
 
 
-def _enable_in_process(path, mod_ids, barrier):
+def _enable_in_process(path, offset, barrier):
     database = ModDatabase(path)
-    barrier.wait(timeout=30)
-    for mod_id in mod_ids:
+    for mod_id in range(offset, offset + 10):
+        # Release all Linux writers together on each round. Windows' blocking
+        # lock sleeps for a second after contention, so synchronize only entry.
+        if sys.platform == "linux" or mod_id == offset:
+            barrier.wait(timeout=30)
         database.enable_mod(mod_id)
 
 
@@ -74,12 +77,11 @@ def test_concurrent_processes_preserve_all_mods(tmp_path):
     # Each worker creates its own database and file lock after launch, so Linux
     # can reuse the parent's imports without sharing a database instance.
     context = multiprocessing.get_context("fork" if sys.platform == "linux" else "spawn")
-    batches = (range(10, 30), range(30, 50))
-    barrier = context.Barrier(len(batches))
+    barrier = context.Barrier(4)
     path = str(tmp_path / "mods.json")
     processes = [
-        context.Process(target=_enable_in_process, args=(path, mod_ids, barrier))
-        for mod_ids in batches
+        context.Process(target=_enable_in_process, args=(path, offset, barrier))
+        for offset in (10, 20, 30, 40)
     ]
     try:
         for process in processes:
