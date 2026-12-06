@@ -8,6 +8,7 @@ replaced: supervisor signals, save delay, restart and cleanup stay in production
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
 import logging
@@ -272,19 +273,26 @@ def verify_case(case: str, version: str, native_fixture: bool = False) -> None:
         print(f"PASS {case}: translated restart, save delay, shutdown and no living descendants.", flush=True)
 
 
+def verify_cases(cases: tuple[str, ...], version: str, native_fixture: bool = False) -> None:
+    # Each supervisor owns a temporary directory, process groups and Wine
+    # prefix. Real signal handling stays in its own child process.
+    with ThreadPoolExecutor(max_workers=len(cases)) as executor:
+        checks = [executor.submit(verify_case, case, version, native_fixture) for case in cases]
+        for check in checks:
+            check.result()
+
+
 def verify_translated_lifecycle(proton, context) -> None:
     if context.architecture != "arm64" or context.translator_mode != "fex":
         raise RuntimeError("Translated acceptance requires native ARM64 and FEX.")
-    for case in ("guest-graceful", "guest-stubborn", "proton"):
-        verify_case(case, proton.version)
+    verify_cases(("guest-graceful", "guest-stubborn", "proton"), proton.version)
 
 
 if __name__ == "__main__":
     if sys.argv[1:] == ["--native-fixture"]:
         if sys.platform != "linux":
             raise SystemExit("Native lifecycle fixtures require Linux.")
-        for case in ("guest-graceful", "guest-stubborn"):
-            verify_case(case, "fixture", native_fixture=True)
+        verify_cases(("guest-graceful", "guest-stubborn"), "fixture", native_fixture=True)
         print("Native fixture checks passed; FEX and Proton were not exercised.")
         raise SystemExit(0)
     mode, case, root = sys.argv[1:4]

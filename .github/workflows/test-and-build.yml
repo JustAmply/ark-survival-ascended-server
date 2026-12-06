@@ -24,21 +24,22 @@ permissions:
   contents: read
   packages: write
 
+env:
+  REGISTRY: ghcr.io
+  IMAGE_BASENAME: ${{ github.repository_owner }}/asa-linux-server
+  PUBLISH_IMAGE: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+
 jobs:
-  test-and-build:
-    name: Run tests and build AMD64 Docker image
+  test:
+    name: Select checks and test Python package
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-    env:
-      REGISTRY: ghcr.io
-      IMAGE_BASENAME: ${{ github.repository_owner }}/asa-linux-server
-      PUBLISH_IMAGE: ${{ github.event_name != 'pull_request' || (github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
-      image-tags: ${{ steps.metadata.outputs.tags }}
       version: ${{ steps.version.outputs.version }}
       build-date: ${{ steps.version.outputs.build-date }}
       docker: ${{ steps.changes.outputs.docker }}
-      publish-image: ${{ env.PUBLISH_IMAGE }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -62,9 +63,7 @@ jobs:
 
       - name: Install dependencies
         if: steps.changes.outputs.python == 'true'
-        run: |
-          python -m pip install --upgrade pip
-          pip install ".[dev]"
+        run: python -m pip install ".[dev]"
 
       - name: Verify installed distribution
         if: steps.changes.outputs.python == 'true'
@@ -103,12 +102,21 @@ jobs:
           echo "build-date=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
           echo "Determined version: ${FINAL_VERSION}"
 
+  build-amd64:
+    name: Build and verify AMD64 Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: test
+    if: needs.test.outputs.docker == 'true'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
       - name: Generate image metadata
-        if: steps.changes.outputs.docker == 'true'
         id: metadata
         run: |
           IMAGE_BASE="${{ env.REGISTRY }}/$(echo '${{ env.IMAGE_BASENAME }}' | tr '[:upper:]' '[:lower:]')"
-          VERSION="${{ steps.version.outputs.version }}"
+          VERSION="${{ needs.test.outputs.version }}"
 
           TAGS="${IMAGE_BASE}:${VERSION}"
 
@@ -130,11 +138,9 @@ jobs:
           echo "Generated tags: ${TAGS//$'\n'/, }"
 
       - name: Set up Docker Buildx
-        if: steps.changes.outputs.docker == 'true'
         uses: docker/setup-buildx-action@v4
 
       - name: Build image for smoke test
-        if: steps.changes.outputs.docker == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -144,48 +150,42 @@ jobs:
           no-cache: ${{ github.event_name == 'schedule' }}
           tags: asa-linux-server:smoke
           build-args: |
-            VERSION=${{ steps.version.outputs.version }}
+            VERSION=${{ needs.test.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ steps.version.outputs.build-date }}
+            BUILD_DATE=${{ needs.test.outputs.build-date }}
           cache-from: type=gha,scope=amd64
           cache-to: type=gha,scope=amd64,mode=max
 
       - name: Verify application standard library
-        if: steps.changes.outputs.docker == 'true'
         run: |
           docker run --rm --entrypoint python asa-linux-server:smoke -c "import sys, ssl, ctypes, bz2, lzma, sqlite3, zlib; from compression import zstd; from zoneinfo import ZoneInfo; ssl.create_default_context(); ZoneInfo('Europe/Berlin'); print(sys.version)"
 
       - name: Verify native GE-Proton runtime dependencies
-        if: steps.changes.outputs.docker == 'true'
         run: |
           docker run --rm --entrypoint python asa-linux-server:smoke -c "from server_runtime.native_libs import main; raise SystemExit(main())"
 
       - name: Verify image control wrapper
-        if: steps.changes.outputs.docker == 'true'
         run: |
           docker run --rm --entrypoint /usr/local/bin/asa-ctrl asa-linux-server:smoke --help
 
       - name: Verify supervisor lifecycle
-        if: steps.changes.outputs.docker == 'true'
         run: |
           docker run --rm --user 25000:25000 --entrypoint python \
             --mount "type=bind,src=${PWD}/scripts/verify_runtime_lifecycle.py,dst=/tmp/verify_runtime_lifecycle.py,readonly" \
             asa-linux-server:smoke /tmp/verify_runtime_lifecycle.py
 
       - name: Verify offline backup and restore lifecycle
-        if: steps.changes.outputs.docker == 'true'
         run: |
           python scripts/verify_backup_lifecycle.py --image asa-linux-server:smoke
 
       - name: Verify translated lifecycle policy with native fixtures
-        if: steps.changes.outputs.docker == 'true'
         run: |
           docker run --rm --user 25000:25000 --entrypoint python \
             --mount "type=bind,src=${PWD}/scripts/verify_translated_lifecycle.py,dst=/tmp/verify_translated_lifecycle.py,readonly" \
             asa-linux-server:smoke /tmp/verify_translated_lifecycle.py --native-fixture
 
       - name: Log in to GHCR
-        if: steps.changes.outputs.docker == 'true' && env.PUBLISH_IMAGE == 'true'
+        if: env.PUBLISH_IMAGE == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -193,7 +193,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push AMD64 Docker image
-        if: steps.changes.outputs.docker == 'true' && env.PUBLISH_IMAGE == 'true'
+        if: env.PUBLISH_IMAGE == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -201,9 +201,9 @@ jobs:
           push: true
           tags: ${{ steps.metadata.outputs.tags }}
           build-args: |
-            VERSION=${{ steps.version.outputs.version }}
+            VERSION=${{ needs.test.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ steps.version.outputs.build-date }}
+            BUILD_DATE=${{ needs.test.outputs.build-date }}
           # The same builder already holds the tested layers. Preserve BuildKit
           # provenance on publication without a second remote cache export.
 
@@ -211,11 +211,8 @@ jobs:
     name: Build and verify ARM64 experimental Docker image
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 45
-    needs: test-and-build
-    if: needs.test-and-build.outputs.docker == 'true'
-    env:
-      REGISTRY: ghcr.io
-      IMAGE_BASENAME: ${{ github.repository_owner }}/asa-linux-server
+    needs: test
+    if: needs.test.outputs.docker == 'true'
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -234,7 +231,7 @@ jobs:
         id: metadata
         run: |
           IMAGE_BASE="${{ env.REGISTRY }}/$(echo '${{ env.IMAGE_BASENAME }}' | tr '[:upper:]' '[:lower:]')"
-          VERSION="${{ needs.test-and-build.outputs.version }}"
+          VERSION="${{ needs.test.outputs.version }}"
           TAGS="${IMAGE_BASE}:${VERSION}-arm64-experimental"
 
           if [[ "${{ github.event_name }}" == "pull_request" ]]; then
@@ -267,9 +264,9 @@ jobs:
           no-cache-filters: ${{ github.event_name != 'schedule' && 'runtime-arm64' || '' }}
           tags: asa-linux-server:arm64-smoke
           build-args: |
-            VERSION=${{ needs.test-and-build.outputs.version }}
+            VERSION=${{ needs.test.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ needs.test-and-build.outputs.build-date }}
+            BUILD_DATE=${{ needs.test.outputs.build-date }}
           cache-from: type=gha,scope=arm64
           # Retain the native Python compiler stage for unchanged rebuilds.
           cache-to: type=gha,scope=arm64,mode=max
@@ -311,27 +308,40 @@ jobs:
             --mount "type=bind,src=${PWD}/scripts/verify_runtime_lifecycle.py,dst=/tmp/verify_runtime_lifecycle.py,readonly" \
             asa-linux-server:arm64-smoke /tmp/verify_runtime_lifecycle.py
 
-      - name: Verify pinned SteamCMD, Proton and translated lifecycle through FEX
+      - name: Verify SteamCMD, Proton and translated lifecycle through FEX
         timeout-minutes: 15
         run: |
-          timeout --signal=TERM --kill-after=30s 14m \
-            docker run --rm --user 25000:25000 -e ASA_TRANSLATOR_PROBE_TIMEOUT=180 --entrypoint python \
-            --mount "type=bind,src=${PWD}/scripts/verify_arm64_translation.py,dst=/tmp/verify_arm64_translation.py,readonly" \
-            --mount "type=bind,src=${PWD}/scripts/verify_translated_lifecycle.py,dst=/tmp/verify_translated_lifecycle.py,readonly" \
-            asa-linux-server:arm64-smoke /tmp/verify_arm64_translation.py
+          verify() {
+            timeout --signal=TERM --kill-after=30s 14m \
+              docker run --rm --user 25000:25000 -e ASA_TRANSLATOR_PROBE_TIMEOUT=180 --entrypoint python \
+              --mount "type=bind,src=${PWD}/scripts/verify_arm64_translation.py,dst=/tmp/verify_arm64_translation.py,readonly" \
+              --mount "type=bind,src=${PWD}/scripts/verify_translated_lifecycle.py,dst=/tmp/verify_translated_lifecycle.py,readonly" \
+              asa-linux-server:arm64-smoke /tmp/verify_arm64_translation.py "$@"
+          }
+          if [[ "$GITHUB_EVENT_NAME" != schedule ]]; then
+            verify
+            exit
+          fi
 
-      - name: Verify default latest Proton selection and translated lifecycle through FEX
-        if: github.event_name == 'schedule'
-        timeout-minutes: 15
-        run: |
-          timeout --signal=TERM --kill-after=30s 14m \
-            docker run --rm --user 25000:25000 -e ASA_TRANSLATOR_PROBE_TIMEOUT=180 --entrypoint python \
-            --mount "type=bind,src=${PWD}/scripts/verify_arm64_translation.py,dst=/tmp/verify_arm64_translation.py,readonly" \
-            --mount "type=bind,src=${PWD}/scripts/verify_translated_lifecycle.py,dst=/tmp/verify_translated_lifecycle.py,readonly" \
-            asa-linux-server:arm64-smoke /tmp/verify_arm64_translation.py --proton-version auto
+          # Each selection starts in its own fresh container. Wait for both
+          # and report both logs even if one check fails.
+          verify >"$RUNNER_TEMP/proton-pinned.log" 2>&1 &
+          pinned=$!
+          verify --proton-version auto >"$RUNNER_TEMP/proton-auto.log" 2>&1 &
+          auto=$!
+          result=0
+          wait "$pinned" || result=1
+          wait "$auto" || result=1
+          echo '::group::Pinned Proton'
+          cat "$RUNNER_TEMP/proton-pinned.log"
+          echo '::endgroup::'
+          echo '::group::Default Proton selection'
+          cat "$RUNNER_TEMP/proton-auto.log"
+          echo '::endgroup::'
+          exit "$result"
 
       - name: Log in to GHCR
-        if: needs.test-and-build.outputs.publish-image == 'true'
+        if: env.PUBLISH_IMAGE == 'true'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
@@ -339,7 +349,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push ARM64 experimental Docker image
-        if: needs.test-and-build.outputs.publish-image == 'true'
+        if: env.PUBLISH_IMAGE == 'true'
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -347,6 +357,6 @@ jobs:
           push: true
           tags: ${{ steps.metadata.outputs.tags }}
           build-args: |
-            VERSION=${{ needs.test-and-build.outputs.version }}
+            VERSION=${{ needs.test.outputs.version }}
             GIT_COMMIT=${{ github.sha }}
-            BUILD_DATE=${{ needs.test-and-build.outputs.build-date }}
+            BUILD_DATE=${{ needs.test.outputs.build-date }}
