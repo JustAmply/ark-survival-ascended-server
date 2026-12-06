@@ -71,7 +71,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     locale-gen
 
 # Keep all emulation dependencies out of the stable AMD64 image.
-FROM ubuntu:26.04 AS runtime-arm64
+FROM ubuntu:26.04 AS runtime-arm64-base
 ARG DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -84,13 +84,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libbz2-1.0 libffi8 libgdbm6t64 libgdbm-compat4t64 liblzma5 \
     libncursesw6 libreadline8t64 libsqlite3-0 libssl3t64 libzstd1 libuuid1 zlib1g \
     && add-apt-repository -y --no-update ppa:fex-emu/fex \
-    && apt-get -o Acquire::Retries=5 update --error-on=any \
-    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends fex-emu-armv8.0 \
-    && dpkg-query --show fex-emu-armv8.0 \
     && apt-get purge -y --auto-remove software-properties-common gnupg \
     && rm -rf /var/lib/apt/lists/* \
     && echo 'en_US.UTF-8 UTF-8' > /etc/locale.gen \
     && locale-gen
+
+# Refresh the rolling FEX PPA independently of the Ubuntu runtime packages.
+FROM runtime-arm64-base AS runtime-arm64
+ARG DEBIAN_FRONTEND=noninteractive
+RUN apt-get -o Acquire::Retries=5 update --error-on=any \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends fex-emu-armv8.0 \
+    && dpkg-query --show fex-emu-armv8.0 \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY --link --from=arm64-python /usr/local /usr/local
 RUN ldconfig && python --version
