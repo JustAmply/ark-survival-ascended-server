@@ -4,7 +4,6 @@ import logging
 import os
 import shlex
 import subprocess
-import time
 from dataclasses import replace
 from unittest.mock import MagicMock, Mock
 
@@ -93,7 +92,7 @@ def test_translation_probe_uses_steamcmd_script(monkeypatch, tmp_path):
 
 
 @pytest.mark.skipif(os.name != "posix", reason="Process groups require POSIX")
-def test_probe_timeout_stops_wrapper_children(tmp_path):
+def test_probe_timeout_stops_wrapper_children(monkeypatch, tmp_path, launch_group_when_ready):
     marker = tmp_path / "child-survived"
     started = tmp_path / "child-started"
     child = tmp_path / "child.sh"
@@ -103,11 +102,12 @@ def test_probe_timeout_stops_wrapper_children(tmp_path):
     )
     wrapper = tmp_path / "wrapper.sh"
     wrapper.write_text(f"/bin/sh {shlex.quote(str(child))} & wait\n", encoding="utf-8")
-    execution_context = replace(context(), runner_prefix=("/bin/sh", "-c"), probe_timeout=1)
-    with pytest.raises(RuntimeError, match="timed out after 1s"):
+    monkeypatch.setattr(translation.subprocess, "Popen", launch_group_when_ready(started))
+    execution_context = replace(context(), runner_prefix=("/bin/sh", "-c"), probe_timeout=0.05)
+    with pytest.raises(RuntimeError, match=r"timed out after 0\.05s"):
         translation.run_probe_command(execution_context, ["/bin/sh", str(wrapper)], tmp_path, LOGGER, "fixture")
-    assert started.is_file(), "The child must have started for this test to exercise cleanup"
-    time.sleep(1.5)
+    # A surviving child keeps stderr open until it writes the marker. The probe
+    # drains that pipe before returning, so there is no need to wait again here.
     assert not marker.exists(), "The probe left a child running after its timeout"
 
 

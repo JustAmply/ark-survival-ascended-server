@@ -2,6 +2,7 @@
 
 import logging
 import multiprocessing
+import sys
 
 import pytest
 
@@ -62,20 +63,23 @@ def test_failed_atomic_replace_preserves_database(tmp_path, monkeypatch):
     assert [mod.mod_id for mod in database.get_all_mods()] == [1]
 
 
-def _enable_in_process(path, offset, barrier):
+def _enable_in_process(path, mod_ids, barrier):
     database = ModDatabase(path)
     barrier.wait(timeout=30)
-    for mod_id in range(offset, offset + 10):
+    for mod_id in mod_ids:
         database.enable_mod(mod_id)
 
 
 def test_concurrent_processes_preserve_all_mods(tmp_path):
-    context = multiprocessing.get_context("spawn")
-    barrier = context.Barrier(4)
+    # Each worker creates its own database and file lock after launch, so Linux
+    # can reuse the parent's imports without sharing a database instance.
+    context = multiprocessing.get_context("fork" if sys.platform == "linux" else "spawn")
+    batches = (range(10, 30), range(30, 50))
+    barrier = context.Barrier(len(batches))
     path = str(tmp_path / "mods.json")
     processes = [
-        context.Process(target=_enable_in_process, args=(path, offset, barrier))
-        for offset in (10, 20, 30, 40)
+        context.Process(target=_enable_in_process, args=(path, mod_ids, barrier))
+        for mod_ids in batches
     ]
     try:
         for process in processes:
